@@ -4,36 +4,39 @@ plugins {
 }
 
 group = 'com.slyph'
-version = '1.8.1'
+version = '1.9.0'
 def pluginVersion = version.toString()
-def paperVersion = providers.gradleProperty('paperVersion').getOrElse('26.2.build.133-stable')
+def paperVersion = providers.gradleProperty('paperVersion').getOrElse('26.2.build.135-stable')
 
 repositories {
     mavenCentral()
     maven { url = 'https://repo.papermc.io/repository/maven-public/' }
-    maven { url = 'https://repo.extendedclip.com/content/repositories/placeholderapi/' }
+    maven {
+        url = 'https://repo.helpch.at/releases/'
+        content { includeModule 'me.clip', 'placeholderapi' }
+    }
 }
 
 dependencies {
     compileOnly "io.papermc.paper:paper-api:${paperVersion}"
-    compileOnly 'me.clip:placeholderapi:2.12.3'
+    compileOnly('me.clip:placeholderapi:2.12.3') { transitive = false }
 
     implementation('com.zaxxer:HikariCP:7.1.0') {
         exclude group: 'org.slf4j', module: 'slf4j-api'
     }
-    implementation 'com.mysql:mysql-connector-j:26.7.0'
-    implementation 'com.google.protobuf:protobuf-java:4.36.2'
-    implementation('com.github.ben-manes.caffeine:caffeine:3.3.0') {
+    implementation 'com.mysql:mysql-connector-j:26.10.0'
+    implementation 'com.google.protobuf:protobuf-java:4.37.1'
+    implementation('com.github.ben-manes.caffeine:caffeine:3.3.1') {
         exclude group: 'org.jspecify', module: 'jspecify'
         exclude group: 'com.google.errorprone', module: 'error_prone_annotations'
     }
 
     testImplementation "io.papermc.paper:paper-api:${paperVersion}"
-    testImplementation 'me.clip:placeholderapi:2.12.3'
+    testImplementation('me.clip:placeholderapi:2.12.3') { transitive = false }
     testImplementation platform('org.junit:junit-bom:6.1.3')
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
-    testImplementation 'org.mockito:mockito-core:5.24.0'
+    testImplementation 'org.mockito:mockito-core:5.25.0'
 }
 
 configurations {
@@ -41,7 +44,7 @@ configurations {
 }
 
 dependencies {
-    mockitoAgent('org.mockito:mockito-core:5.24.0') { transitive = false }
+    mockitoAgent('org.mockito:mockito-core:5.25.0') { transitive = false }
 }
 
 tasks.test {

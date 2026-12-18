@@ -2,6 +2,7 @@ name: Build
 
 on:
   push:
+    branches: [master]
   pull_request:
 
 permissions:
@@ -10,17 +11,19 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 12
     strategy:
+      fail-fast: false
       matrix:
-        paper-api: ['26.2.build.133-stable', '26.3.build.255-stable']
+        paper-api: ['26.2.build.135-stable', '26.3.build.277-stable', '26.4.build.71-alpha']
     services:
       mysql:
-        image: mysql:8.4
+        image: mysql:8.4@sha256:2eefa37102820b382a2655dd5f0d3c237dc9e7101881cf8606f0552b134676ac
         env:
           MYSQL_ROOT_PASSWORD: cloverrep-ci-password
           MYSQL_DATABASE: cloverrep_test
         ports:
-          - 3306:3306
+          - 127.0.0.1:3306:3306
         options: >-
           --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -pcloverrep-ci-password"
           --health-interval=10s
@@ -32,94 +35,123 @@ jobs:
       CLOVERREP_TEST_MYSQL_PASSWORD: cloverrep-ci-password
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Java 25
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '25'
           cache: gradle
 
       - name: Build plugin
-        run: ./gradlew clean build --warning-mode all -PpaperVersion=${{ matrix.paper-api }}
+        run: ./gradlew clean build --no-daemon --warning-mode all -PpaperVersion=${{ matrix.paper-api }}
 
-      - name: Verify distributable plugin JAR
+      - name: Inspect test counts and failures
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          suites = [ET.parse(p).getroot() for p in glob.glob("build/test-results/test/TEST-*.xml")]
+          totals = {k: sum(int(s.get(k)) for s in suites) for k in ("tests", "skipped", "failures", "errors")}
+          print(totals)
+          for suite in suites:
+              for case in suite.iter("testcase"):
+                  for failure in case.findall("failure"):
+                      print(case.get("name"), failure.text[:1500])
+          assert totals["tests"] and not any(totals[k] for k in ("skipped", "failures", "errors"))
+          PY
+
+      - name: Verify shaded plugin
         run: |
           set -euo pipefail
-          JAR="build/libs/CloverRep-1.8.1.jar"
-          test -s "$JAR"
-          unzip -p "$JAR" plugin.yml | grep -F "name: CloverRep"
-          unzip -p "$JAR" plugin.yml | grep -F "version: '1.8.1'"
+          cd build/libs
+          JAR=CloverRep-1.9.0.jar
+          unzip -p "$JAR" plugin.yml | grep -Fx "name: CloverRep"
+          unzip -p "$JAR" plugin.yml | grep -Fx "version: '1.9.0'"
+          unzip -p "$JAR" plugin.yml | grep -Fx "api-version: '26.2'"
           ENTRIES="$(unzip -Z -1 "$JAR")"
-          grep -Fx 'com/slyph/cloverrep/libs/hikari/HikariDataSource.class' <<< "$ENTRIES"
-          grep -Fx 'com/slyph/cloverrep/libs/mysql/cj/jdbc/Driver.class' <<< "$ENTRIES"
+          for entry in hikari/HikariDataSource mysql/cj/jdbc/Driver protobuf/Message caffeine/cache/Caffeine; do
+            grep -Fx "com/slyph/cloverrep/libs/$entry.class" <<< "$ENTRIES"
+          done
+          if grep -Eq '^(org/bukkit|io/papermc|me/clip|org/slf4j|net/kyori)/' <<< "$ENTRIES"; then exit 1; fi
+          sha256sum "$JAR" | tee SHA256SUMS
 
-      - name: Upload plugin JAR
-        uses: actions/upload-artifact@v7
+      - name: Upload the single 26.2-compatible distribution
+        if: matrix.paper-api == '26.2.build.135-stable'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: CloverRep-1.8.1-${{ matrix.paper-api }}
-          path: build/libs/CloverRep-1.8.1.jar
+          name: CloverRep-1.9.0
+          path: |
+            build/libs/CloverRep-1.9.0.jar
+            build/libs/SHA256SUMS
           if-no-files-found: error
 
       - name: Upload test reports
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tests-${{ matrix.paper-api }}
           path: build/reports/tests/test/
+          if-no-files-found: ignore
 
-  smoke-paper-26-3:
-    name: Paper 26.3 runtime smoke
+  smoke:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {platform: paper, mc: '26.2', backend: local}
+          - {platform: paper, mc: '26.3', backend: local}
+          - {platform: paper, mc: '26.4', backend: local}
+          - {platform: paper, mc: '26.4', backend: mysql}
+          - {platform: purpur, mc: '26.4', backend: local}
+          - {platform: cardboard, mc: '26.2', backend: local}
+          - {platform: cardboard, mc: '26.3', backend: local}
+          - {platform: cardboard, mc: '26.4', backend: local}
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-
-      - name: Set up Java 25
-        uses: actions/setup-java@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '25'
-
-      - name: Download shaded 26.3 build
-        uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: CloverRep-1.8.1-26.3.build.255-stable
+          name: CloverRep-1.9.0
           path: dist
-
-      - name: Start a real Paper 26.3 server and exercise commands
-        shell: bash
+      - name: Check distribution and download server
         run: |
-          set -euo pipefail
-          USER_AGENT="CloverRep-CI/1.8.1 (https://github.com/slyphmp4/CloverRep)"
-          API="https://fill.papermc.io/v3/projects/paper/versions/26.3/builds"
-          BUILDS="$(curl -fLsS -H "User-Agent: $USER_AGENT" "$API")"
-          PAPER_URL="$(jq -r 'first(.[] | select(.channel == "STABLE") | .downloads."server:default".url) // empty' <<< "$BUILDS")"
-          test -n "$PAPER_URL"
-          curl -fLsS --retry 3 -H "User-Agent: $USER_AGENT" "$PAPER_URL" -o paper.jar
-          test -s paper.jar
-          mkdir -p smoke/plugins
-          cp dist/CloverRep-1.8.1.jar smoke/plugins/
-          printf 'eula=true\n' > smoke/eula.txt
-          mkdir -p smoke/plugins/CloverRep
-          cat > smoke/plugins/CloverRep/messages.yml <<'YAML'
-          messages:
-            status:
-              - 'Backend:%backend%'
-            backup-success:
-              - 'Backup created:%file%'
-            backup-error:
-              - 'Backup FAILED:%error%'
-          YAML
-          python3 scripts/smoke_paper.py paper.jar smoke
-
-      - name: Upload server log on failure
+          (cd dist && sha256sum --strict --check SHA256SUMS)
+          bash scripts/prepare-server.sh ${{ matrix.platform }} ${{ matrix.mc }} ${{ matrix.backend }}
+      - name: Start isolated MySQL 8.4
+        if: matrix.backend == 'mysql'
+        run: |
+          docker run -d --name cloverrep-mysql -p 127.0.0.1:13306:3306 \
+            -e MYSQL_RANDOM_ROOT_PASSWORD=yes -e MYSQL_DATABASE=cloverrep \
+            -e MYSQL_USER=clover -e MYSQL_PASSWORD=fixture-only \
+            mysql:8.4@sha256:2eefa37102820b382a2655dd5f0d3c237dc9e7101881cf8606f0552b134676ac
+          for attempt in {1..60}; do
+            if docker exec -e MYSQL_PWD=fixture-only cloverrep-mysql mysql -h127.0.0.1 -uclover cloverrep -e 'SELECT VERSION()' 2>/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
+      - name: Verify packaged plugin on a disposable server
+        run: python3 -u scripts/smoke_paper.py smoke ${{ matrix.mc }} ${{ matrix.backend }}
+      - name: Stop MySQL
+        if: always() && matrix.backend == 'mysql'
+        run: docker rm -f cloverrep-mysql
+      - name: Upload server logs on failure
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: paper-26.3-smoke-logs
-          path: smoke/logs/
+          name: smoke-${{ matrix.platform }}-${{ matrix.mc }}-${{ matrix.backend }}
+          path: smoke/*.log
           if-no-files-found: ignore
