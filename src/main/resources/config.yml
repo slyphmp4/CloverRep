@@ -32,6 +32,10 @@ storage:
   # mysql - данные в MySQL
   type: "local"
 
+  # При сбое MySQL отключить CloverRep. Включай запасной YAML только осознанно.
+  # Записанные туда голоса не переносятся в MySQL автоматически.
+  fallback-to-local: false
+
   # 20 тиков = 1 секунда
   auto-save-ticks: 600
 
@@ -45,7 +49,8 @@ mysql:
 
   # Предпочитать TLS; REQUIRED / VERIFY_IDENTITY требуют настроенного TLS на MySQL.
   ssl-mode: "PREFERRED"
-  allow-public-key-retrieval: true
+  # Для удалённой базы с доверенным сертификатом рекомендуется VERIFY_IDENTITY.
+  allow-public-key-retrieval: false
   # Ограничить ожидание подключения и ответа MySQL (миллисекунды).
   connect-timeout-millis: 5000
   socket-timeout-millis: 5000

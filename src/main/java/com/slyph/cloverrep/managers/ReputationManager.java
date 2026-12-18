@@ -7,6 +7,7 @@ import com.slyph.cloverrep.storage.MySQLReputationStorage;
 import com.slyph.cloverrep.storage.ReputationDataSource;
 import com.slyph.cloverrep.storage.StorageBackupResult;
 import com.slyph.cloverrep.storage.StorageCheckResult;
+import com.slyph.cloverrep.storage.StorageException;
 import com.slyph.cloverrep.storage.StorageTaskQueue;
 import com.slyph.cloverrep.storage.YamlReputationStorage;
 import com.slyph.cloverrep.utils.ColorUtil;
@@ -307,6 +308,10 @@ public final class ReputationManager {
                 return mysql;
             }
             mysql.close();
+            if (!plugin.getConfigManager().allowLocalFallback()) {
+                throw new StorageException("MySQL initialization failed. Refusing to write votes to a separate local file.", null);
+            }
+            plugin.getLogger().warning("MySQL unavailable. Explicit local fallback enabled. Votes will not sync to MySQL.");
         }
         plugin.getLogger().info("Using local YAML storage.");
         return new YamlReputationStorage(plugin);

@@ -108,7 +108,6 @@ public final class CloverRepPlugin extends JavaPlugin {
     }
 
     public boolean reloadPluginConfiguration() {
-        String previousStorageType = configManager.getStorageType();
         configManager.reload();
 
         if (reputationManager != null) {
@@ -117,8 +116,7 @@ public final class CloverRepPlugin extends JavaPlugin {
 
         restartAutoSaveTask();
 
-        String currentStorageType = configManager.getStorageType();
-        return !previousStorageType.equalsIgnoreCase(currentStorageType);
+        return !reputationManager.getStorageBackendName().equalsIgnoreCase(configManager.getStorageType());
     }
 
     private void restartAutoSaveTask() {

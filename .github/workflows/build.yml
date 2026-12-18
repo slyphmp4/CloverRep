@@ -47,7 +47,18 @@ jobs:
           cache: gradle
 
       - name: Build plugin
-        run: ./gradlew clean build --no-daemon --warning-mode all -PpaperVersion=${{ matrix.paper-api }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if ./gradlew clean build --no-daemon --warning-mode all -PpaperVersion=${{ matrix.paper-api }} 2>&1 | tee "$RUNNER_TEMP/build.log"; then
+              exit 0
+            fi
+            # Only retry temporary repository/network failures, never failing tests.
+            grep -Eq 'Received status code (429|50[0234])|Read timed out|Connection reset' "$RUNNER_TEMP/build.log" || exit 1
+            if (( attempt == 3 )); then exit 1; fi
+            sleep $((attempt * 15))
+          done
 
       - name: Inspect test counts and failures
         if: always()

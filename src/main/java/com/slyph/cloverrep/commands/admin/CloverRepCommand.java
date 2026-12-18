@@ -46,7 +46,14 @@ public final class CloverRepCommand implements CommandExecutor {
             return true;
         }
 
-        boolean storageChanged = plugin.reloadPluginConfiguration();
+        boolean storageChanged;
+        try {
+            storageChanged = plugin.reloadPluginConfiguration();
+        } catch (IllegalArgumentException exception) {
+            plugin.getLogger().warning("CloverRep reload failed: " + exception.getMessage());
+            MessageUtil.send(sender, plugin.getConfigManager().getReloadErrorMessage());
+            return true;
+        }
         MessageUtil.send(sender, plugin.getConfigManager().getReloadSuccessMessage());
         if (storageChanged) {
             MessageUtil.send(sender, plugin.getConfigManager().getReloadStorageNoticeMessage());

@@ -259,8 +259,21 @@ public final class YamlReputationStorage implements ReputationDataSource {
 
     private synchronized void migrateIfNeeded() {
         int version = config.getInt("meta.data-version", 0);
-        if (version >= DATA_VERSION && isNormalizedStructure()) {
+        if ((config.contains("meta.data-version") && !config.isInt("meta.data-version"))
+                || version < 0 || version > DATA_VERSION || "mysql".equals(config.getString("meta.storage"))) {
+            throw new StorageException("Unsupported reputation.yml format. The original file has been preserved.", null);
+        }
+        if (version == DATA_VERSION) {
+            if (!isNormalizedStructure()) {
+                throw new StorageException("Invalid reputation.yml data. Check players, names and votes before restarting.", null);
+            }
             return;
+        }
+        // Never reinterpret a malformed section as an empty legacy table.
+        for (String section : List.of("players", "reputations", "votes")) {
+            if (config.contains(section) && !config.isConfigurationSection(section)) {
+                throw new StorageException("Invalid legacy reputation.yml section: " + section, null);
+            }
         }
 
         Map<UUID, Integer> reputations = new LinkedHashMap<>();
@@ -306,7 +319,9 @@ public final class YamlReputationStorage implements ReputationDataSource {
         }
 
         config.set("meta.data-version", DATA_VERSION);
-        saveData();
+        if (!saveData()) {
+            throw new StorageException("Could not save migrated reputation.yml. Check the pre-migration backup.", null);
+        }
     }
 
     private void readPlayersSection(Map<UUID, Integer> reputations, Map<UUID, String> names, Map<UUID, Set<UUID>> votes) {
@@ -491,7 +506,9 @@ public final class YamlReputationStorage implements ReputationDataSource {
         ConfigurationSection playersSection = config.getConfigurationSection("players");
         if (playersSection != null) {
             for (String key : playersSection.getKeys(false)) {
-                if (parseUuid(key) == null) {
+                ConfigurationSection player = playersSection.getConfigurationSection(key);
+                if (!canonicalUuid(key) || player == null
+                        || (player.contains("reputation") && !player.isInt("reputation"))) {
                     return false;
                 }
             }
@@ -500,12 +517,12 @@ public final class YamlReputationStorage implements ReputationDataSource {
         ConfigurationSection votesSection = config.getConfigurationSection("votes");
         if (votesSection != null) {
             for (String key : votesSection.getKeys(false)) {
-                if (parseUuid(key) == null) {
+                List<?> targets = votesSection.getList(key);
+                if (!canonicalUuid(key) || targets == null) {
                     return false;
                 }
-                List<String> targets = votesSection.getStringList(key);
-                for (String target : targets) {
-                    if (parseUuid(target) == null) {
+                for (Object target : targets) {
+                    if (!(target instanceof String uuid) || !canonicalUuid(uuid)) {
                         return false;
                     }
                 }
@@ -513,6 +530,11 @@ public final class YamlReputationStorage implements ReputationDataSource {
         }
 
         return true;
+    }
+
+    private boolean canonicalUuid(String value) {
+        UUID id = parseUuid(value);
+        return id != null && id.toString().equals(value);
     }
 
     private UUID resolveUuidByName(String playerName) {
