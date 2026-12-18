@@ -172,16 +172,21 @@ public final class ReputationManager {
         UUID targetId = target.getUniqueId();
         String voterName = voter.getName();
         String targetName = target.getName();
+        VoteKey key = new VoteKey(voterId, targetId);
+        if (!bypassVoteLimit && voteCache.getIfPresent(key) != null) {
+            return CompletableFuture.completedFuture(alreadyVoted(targetId));
+        }
         return observe(queue.submit(() -> {
+            // Another queued vote may have committed since the initial cache check.
+            if (!bypassVoteLimit && voteCache.getIfPresent(key) != null) return alreadyVoted(targetId);
             persistIdentity(voterId, voterName);
             persistIdentity(targetId, targetName);
-            VoteKey key = new VoteKey(voterId, targetId);
             Integer updated = bypassVoteLimit ? storage.adjustReputation(targetId, amount)
                     : storage.applyVote(voterId, targetId, amount);
             if (updated == null) {
                 if (!bypassVoteLimit && storage.hasVoted(voterId, targetId)) {
                     voteCache.put(key, true);
-                    return new VoteResult(VoteChangeStatus.ALREADY_VOTED, getCachedReputation(targetId));
+                    return alreadyVoted(targetId);
                 }
                 return new VoteResult(VoteChangeStatus.FAILED, getCachedReputation(targetId));
             }
@@ -190,6 +195,10 @@ public final class ReputationManager {
             dirty = true;
             return new VoteResult(VoteChangeStatus.APPLIED, updated);
         })).exceptionally(error -> new VoteResult(VoteChangeStatus.FAILED, getCachedReputation(targetId)));
+    }
+
+    private VoteResult alreadyVoted(UUID targetId) {
+        return new VoteResult(VoteChangeStatus.ALREADY_VOTED, getCachedReputation(targetId));
     }
 
     private int getCachedReputation(UUID playerId) {

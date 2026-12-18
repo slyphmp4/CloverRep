@@ -41,7 +41,8 @@ public final class RepTabCompleter implements TabCompleter {
 
             String prefix = args[1].toLowerCase(Locale.ROOT);
             for (Player online : Bukkit.getOnlinePlayers()) {
-                if (sender instanceof Player player && player.getUniqueId().equals(online.getUniqueId())) {
+                if (sender instanceof Player player
+                        && (player.getUniqueId().equals(online.getUniqueId()) || !player.canSee(online))) {
                     continue;
                 }
                 if (online.getName().toLowerCase(Locale.ROOT).startsWith(prefix)) {

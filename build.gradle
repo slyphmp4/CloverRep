@@ -25,7 +25,7 @@ dependencies {
         exclude group: 'org.slf4j', module: 'slf4j-api'
     }
     implementation 'com.mysql:mysql-connector-j:26.10.0'
-    implementation 'com.google.protobuf:protobuf-java:4.37.1'
+    implementation 'com.google.protobuf:protobuf-java:4.37.0'
     implementation('com.github.ben-manes.caffeine:caffeine:3.3.1') {
         exclude group: 'org.jspecify', module: 'jspecify'
         exclude group: 'com.google.errorprone', module: 'error_prone_annotations'

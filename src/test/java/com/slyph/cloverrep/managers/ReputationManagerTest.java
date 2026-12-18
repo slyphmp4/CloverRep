@@ -112,4 +112,27 @@ class ReputationManagerTest {
         manager.loadPlayer(target).get(3, TimeUnit.SECONDS);
         verify(storage, times(2)).upsertPlayerIdentity(targetId, "Target");
     }
+
+    @Test
+    void onlyConfirmedVotesAreCachedAndBypassStillWorks() throws Exception {
+        UUID id = voter.getUniqueId();
+        when(storage.applyVote(id, targetId, 1))
+                .thenThrow(new StorageException("offline", null)).thenReturn(1);
+        when(storage.adjustReputation(targetId, -1)).thenReturn(0);
+        assertEquals(ReputationManager.VoteChangeStatus.FAILED,
+                manager.addReputation(voter, target, 1, false).get(3, TimeUnit.SECONDS).status());
+        var first = manager.addReputation(voter, target, 1, false);
+        var duplicate = manager.addReputation(voter, target, -1, false);
+        assertEquals(ReputationManager.VoteChangeStatus.APPLIED, first.get(3, TimeUnit.SECONDS).status());
+        assertEquals(ReputationManager.VoteChangeStatus.ALREADY_VOTED, duplicate.get(3, TimeUnit.SECONDS).status());
+        for (int i = 0; i < 50; i++) {
+            assertEquals(ReputationManager.VoteChangeStatus.ALREADY_VOTED,
+                    manager.addReputation(voter, target, -1, false).get(3, TimeUnit.SECONDS).status());
+        }
+        assertEquals(ReputationManager.VoteChangeStatus.APPLIED,
+                manager.addReputation(voter, target, -1, true).get(3, TimeUnit.SECONDS).status());
+        verify(storage, times(2)).applyVote(id, targetId, 1);
+        verify(storage, never()).applyVote(id, targetId, -1);
+        verify(storage).adjustReputation(targetId, -1);
+    }
 }
