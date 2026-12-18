@@ -51,7 +51,7 @@ public final class RepCommand implements CommandExecutor {
                 }
             }
         }
-        if (target == null) {
+        if (target == null || !target.isOnline() || !player.canSee(target)) {
             MessageUtil.send(player, plugin.getConfigManager().getErrorMessage());
             SoundUtil.playErrorSound(player, plugin.getConfigManager().getErrorSound());
             return true;
@@ -69,7 +69,9 @@ public final class RepCommand implements CommandExecutor {
         Player resolvedTarget = target;
         plugin.getReputationManager().addReputation(player, target, amount, bypassVoteLimit).thenAccept(result ->
                 plugin.runOnMainThread(() -> {
-                    plugin.getReputationManager().updatePlayerDisplay(resolvedTarget);
+                    if (result.status() == ReputationManager.VoteChangeStatus.APPLIED) {
+                        plugin.getReputationManager().updatePlayerDisplay(resolvedTarget);
+                    }
                     if (!player.isOnline()) {
                         return;
                     }

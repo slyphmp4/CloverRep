@@ -107,7 +107,7 @@ public final class MySQLReputationStorage implements ReputationDataSource {
         this.available = initializePool();
 
         if (!available) {
-            plugin.getLogger().severe("Failed to connect to MySQL. Falling back to local storage.");
+            plugin.getLogger().severe("Failed to initialize MySQL storage.");
         } else {
             plugin.getLogger().info("MySQL tables: " + tablePlayers + ", " + tableVoters);
         }
@@ -503,6 +503,8 @@ public final class MySQLReputationStorage implements ReputationDataSource {
 
     private HikariConfig createHikariConfig() {
         HikariConfig config = new HikariConfig();
+        // Select the bundled driver even when the server already provides Connector/J.
+        config.setDriverClassName(com.mysql.cj.jdbc.Driver.class.getName());
         config.setJdbcUrl(jdbcUrl);
         config.setUsername(dbUser);
         config.setPassword(dbPassword);

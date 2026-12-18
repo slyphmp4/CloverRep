@@ -111,4 +111,29 @@ class YamlReputationStorageTest {
         assertTrue(storage.hasVoted(voter, target));
         assertNull(storage.applyVote(voter, target, -1));
     }
+
+    @Test
+    void malformedCurrentDataAndFutureFormatsAreNeverReinterpretedAsLegacy() throws Exception {
+        Path file = directory.resolve("reputation.yml");
+        for (String invalid : java.util.List.of(
+                "meta: {data-version: 4}\nplayers: {}\nnames: {}\nvotes: {}\n",
+                "meta: {data-version: 3}\nplayers: {}\nnames: {}\nvotes: {" + voter + ": false}\n",
+                "meta: {data-version: 3}\nplayers: {}\nnames: {}\nvotes: {" + voter + ": [bad]}\n",
+                "meta: {data-version: 3}\nplayers: {" + voter + ": {reputation: 2147483648}}\nnames: {}\nvotes: {}\n",
+                "meta: {storage: mysql}\nvotes: {0: {voter: " + voter + ", target: " + target + "}}\n",
+                "meta: {data-version: 1}\nplayers: []\n")) {
+            Files.writeString(file, invalid);
+            assertThrows(StorageException.class, () -> new YamlReputationStorage(plugin));
+            assertEquals(invalid, Files.readString(file));
+        }
+    }
+
+    @Test
+    void migrationDoesNotAcceptVotesWhenItCouldNotPersist() throws Exception {
+        String legacy = "meta: {data-version: 1}\nreputations: {" + target + ": 12}\n";
+        Files.writeString(directory.resolve("reputation.yml"), legacy);
+        Files.createDirectory(directory.resolve("reputation.yml.tmp"));
+        assertThrows(StorageException.class, () -> new YamlReputationStorage(plugin));
+        assertEquals(legacy, Files.readString(directory.resolve("reputation.yml")));
+    }
 }

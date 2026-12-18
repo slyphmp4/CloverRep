@@ -28,4 +28,14 @@ class ReputationPlaceholderTest {
         verify(manager, never()).findUuidByName(anyString());
         verify(manager, never()).registerPlayerIdentity(any());
     }
+
+    @Test
+    void invalidLookupParametersCannotBecomeFormattedNicknames() {
+        CloverRepPlugin plugin = mock(CloverRepPlugin.class);
+        ReputationPlaceholder placeholder = new ReputationPlaceholder(plugin);
+        assertEquals("", placeholder.onRequest(null, "nick_player_&cFake"));
+        assertEquals("", placeholder.onRequest(null, "nick_player_Test\nSecondLine"));
+        assertEquals("", placeholder.onRequest(null, "nick_uuid_1-1-1-1-1"));
+        verify(plugin, never()).getReputationManager();
+    }
 }

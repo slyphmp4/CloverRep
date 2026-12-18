@@ -1,102 +1,113 @@
 #!/usr/bin/env python3
-"""Black-box smoke test for the shaded plugin on a real Paper server.
-
-This verifies loading, the console command dispatcher, local storage and a
-background backup. It does not certify third-party Bukkit bridges such as Cardboard.
-"""
-from __future__ import annotations
-
-import queue
-import subprocess
+"""Exercise the distribution on an isolated Paper, Purpur or Fabric/Cardboard server."""
+import asyncio
+import re
 import sys
-import threading
-import time
 from pathlib import Path
 
-STARTUP_TIMEOUT = 300
+from vote_clients import exercise
+
+FAILURE = re.compile(
+    r"CR_FAILURE=|CloverRep startup stopped|Error occurred while (?:enabling|disabling|loading) CloverRep|"
+    r"Could not load.*CloverRep|(?:NoClassDefFound|NoSuchMethod|AbstractMethod|Linkage)Error|"
+    r"Could not pass event .* to CloverRep|CloverRep.*(?:generated an exception|Storage operation failed)|"
+    r"Exception executing command .*cloverrep|Unhandled exception executing command .*CloverRep", re.I)
 
 
-def main() -> int:
-    server_jar = Path(sys.argv[1]).resolve()
-    server_dir = Path(sys.argv[2]).resolve()
-    server_dir.mkdir(parents=True, exist_ok=True)
+async def boot(root, version, backend, restart=False, plugin_version="1.9.0"):
+    before = set((root / "plugins/CloverRep/backups").glob("*.yml"))
+    server = await asyncio.create_subprocess_exec(
+        "java", "-Xms512M", "-Xmx2G", "-jar", "server.jar", "nogui", cwd=root,
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT, limit=1024 * 1024)
+    output = asyncio.Queue()
+    seen = []
 
-    proc = subprocess.Popen(
-        ["java", "-Xms512M", "-Xmx2G", "-jar", str(server_jar), "nogui"],
-        cwd=server_dir,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        errors="replace",
-        bufsize=1,
-    )
-    output: queue.Queue[str | None] = queue.Queue()
+    async def read_console():
+        with (root / f"smoke-{int(restart)}.log").open("wb") as log:
+            async for data in server.stdout:
+                log.write(data)
+                line = data.decode(errors="replace").strip()
+                print(line, flush=True)
+                seen.append(line)
+                output.put_nowait(line)
+        output.put_nowait(None)
 
-    def read_console() -> None:
-        assert proc.stdout is not None
-        with (server_dir / "smoke-console.log").open("w", encoding="utf-8") as logfile:
-            for line in proc.stdout:
-                print(line, end="", flush=True)
-                logfile.write(line)
-                logfile.flush()
-                output.put(line)
-        output.put(None)
+    async def expect(marker, timeout=30):
+        async with asyncio.timeout(timeout):
+            while True:
+                line = await output.get()
+                if line is None or FAILURE.search(line):
+                    raise AssertionError((marker, line))
+                if marker in line:
+                    return
 
-    threading.Thread(target=read_console, daemon=True).start()
-    deadline = time.monotonic() + STARTUP_TIMEOUT
-    enabled = ready = status = backup = stopped = False
+    async def command(text, marker):
+        server.stdin.write((text + "\n").encode())
+        await server.stdin.drain()
+        await expect(marker)
 
+    async def check_online():
+        if backend == "mysql":
+            await command("cloverrep checkdb", "CR_DB=2,2")
+        if (root / "plugins/PlaceholderAPI.jar").exists():
+            for player, score in (("CloverOne", -1), ("CloverTwo", 1)):
+                await command("papi parse " + player + " CR_PAPI=%cloverrep_reputation_raw%", f"CR_PAPI={score}")
+
+    reader = asyncio.create_task(read_console())
     try:
-        while time.monotonic() < deadline:
-            try:
-                line = output.get(timeout=1)
-            except queue.Empty:
-                if proc.poll() is not None:
-                    break
-                continue
-            if line is None:
-                break
-
-            if "Enabling CloverRep v" in line:
-                enabled = True
-            if "Done (" in line and not ready:
-                ready = True
-                assert proc.stdin is not None
-                proc.stdin.write("cloverrep status\ncloverrep backup\n")
-                proc.stdin.flush()
-            if "Backend:local" in line:
-                status = True
-            if "Backup created:" in line:
-                backup = True
-            if ready and status and backup and not stopped:
-                stopped = True
-                assert proc.stdin is not None
-                proc.stdin.write("stop\n")
-                proc.stdin.flush()
-
-        if proc.poll() is None:
-            proc.terminate()
-        try:
-            exit_code = proc.wait(timeout=20)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            exit_code = proc.wait(timeout=10)
-
-        backups = list((server_dir / "plugins" / "CloverRep" / "backups").glob("*"))
-        passed = enabled and ready and status and backup and stopped and exit_code == 0 and bool(backups)
-        print(
-            "SMOKE RESULT:",
-            {"plugin_enabled": enabled, "server_ready": ready, "status": status,
-             "backup": backup, "backup_files": len(backups), "clean_shutdown": exit_code == 0},
-            flush=True,
-        )
-        return 0 if passed else 1
+        await expect(f"Enabling CloverRep v{plugin_version}", 260)
+        await expect("Done (", 100)
+        await command("cloverrep status", f"CR_BACKEND={backend},true")
+        await command("cloverrep reload", "CR_RELOAD_OK")
+        if version == "26.4":
+            await asyncio.wait_for(exercise(restart, check_online), timeout=80)
+        await command("cloverrep backup", "CR_BACKUP=reputation-" + backend + "-")
+        backups = set((root / "plugins/CloverRep/backups").glob("*.yml")) - before
+        assert len(backups) == 1
+        snapshot = backups.pop().read_text()
+        assert snapshot.strip()
+        if version == "26.4":
+            assert "CloverOne" in snapshot and "CloverTwo" in snapshot
+            assert "reputation: 1" in snapshot and "reputation: -1" in snapshot
+        server.stdin.write(b"stop\n")
+        await server.stdin.drain()
+        await asyncio.wait_for(reader, 60)
+        assert await asyncio.wait_for(server.wait(), 10) == 0
+        assert any(f"Disabling CloverRep v{plugin_version}" in line for line in seen)
+        assert not [line for line in seen if FAILURE.search(line)]
+        print("PASS", version, backend, "restart" if restart else "first boot")
     finally:
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait(timeout=10)
+        if server.returncode is None:
+            server.kill()
+        await server.wait()
+        await reader
+
+
+async def main():
+    root, version, backend = sys.argv[1:]
+    root = Path(root)
+    previous = root / "CloverRep-1.8.1.jar"
+    settings = [root / "plugins/CloverRep" / name for name in ("config.yml", "messages.yml")]
+    originals = [file.read_bytes() for file in settings]
+    if previous.is_file():
+        # Leave the world and data directory in place. Swap only the verified JARs.
+        new = root / "plugins/CloverRep-1.9.0.jar"
+        old = root / "plugins" / previous.name
+        staged = root / new.name
+        new.rename(staged)
+        previous.rename(old)
+        await boot(root, version, backend, plugin_version="1.8.1")
+        old.rename(previous)
+        staged.rename(new)
+    else:
+        await boot(root, version, backend)
+    if version == "26.4":
+        await boot(root, version, backend, restart=True)
+    assert originals == [file.read_bytes() for file in settings], "Changed user configuration"
+    if previous.is_file():
+        print("PASS 1.8.1 -> 1.9.0 preserved settings, scores and vote history")
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    asyncio.run(main())

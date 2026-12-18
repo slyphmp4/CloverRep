@@ -1,8 +1,12 @@
 package com.slyph.cloverrep.managers;
 
 import com.slyph.cloverrep.CloverRepPlugin;
+import com.slyph.cloverrep.config.ConfigManager;
+import com.slyph.cloverrep.storage.MySQLReputationStorage;
+import com.slyph.cloverrep.storage.YamlReputationStorage;
 import com.slyph.cloverrep.storage.ReputationDataSource;
 import com.slyph.cloverrep.storage.StorageException;
+import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -111,5 +115,50 @@ class ReputationManagerTest {
         assertThrows(Exception.class, () -> manager.loadPlayer(target).get(3, TimeUnit.SECONDS));
         manager.loadPlayer(target).get(3, TimeUnit.SECONDS);
         verify(storage, times(2)).upsertPlayerIdentity(targetId, "Target");
+    }
+
+    @Test
+    void onlyConfirmedVotesAreCachedAndBypassStillWorks() throws Exception {
+        UUID id = voter.getUniqueId();
+        when(storage.applyVote(id, targetId, 1))
+                .thenThrow(new StorageException("offline", null)).thenReturn(1);
+        when(storage.adjustReputation(targetId, -1)).thenReturn(0);
+        assertEquals(ReputationManager.VoteChangeStatus.FAILED,
+                manager.addReputation(voter, target, 1, false).get(3, TimeUnit.SECONDS).status());
+        var first = manager.addReputation(voter, target, 1, false);
+        var duplicate = manager.addReputation(voter, target, -1, false);
+        assertEquals(ReputationManager.VoteChangeStatus.APPLIED, first.get(3, TimeUnit.SECONDS).status());
+        assertEquals(ReputationManager.VoteChangeStatus.ALREADY_VOTED, duplicate.get(3, TimeUnit.SECONDS).status());
+        for (int i = 0; i < 50; i++) {
+            assertEquals(ReputationManager.VoteChangeStatus.ALREADY_VOTED,
+                    manager.addReputation(voter, target, -1, false).get(3, TimeUnit.SECONDS).status());
+        }
+        assertEquals(ReputationManager.VoteChangeStatus.APPLIED,
+                manager.addReputation(voter, target, -1, true).get(3, TimeUnit.SECONDS).status());
+        verify(storage, times(2)).applyVote(id, targetId, 1);
+        verify(storage, never()).applyVote(id, targetId, -1);
+        verify(storage).adjustReputation(targetId, -1);
+    }
+
+    @Test
+    void failedMysqlStartupRequiresExplicitConsentBeforeUsingAnotherHistory() {
+        var plugin = mock(CloverRepPlugin.class);
+        var config = mock(ConfigManager.class);
+        when(plugin.getConfigManager()).thenReturn(config);
+        when(plugin.getLogger()).thenReturn(Logger.getAnonymousLogger());
+        when(config.getStorageType()).thenReturn("mysql");
+        try (var bukkit = mockStatic(Bukkit.class);
+             var sql = mockConstruction(MySQLReputationStorage.class);
+             var local = mockConstruction(YamlReputationStorage.class)) {
+            assertThrows(StorageException.class, () -> new ReputationManager(plugin));
+            verify(sql.constructed().getFirst()).close();
+            assertTrue(local.constructed().isEmpty());
+
+            when(config.allowLocalFallback()).thenReturn(true);
+            var fallback = new ReputationManager(plugin);
+            fallback.shutdown();
+            assertEquals(1, local.constructed().size());
+            verify(local.constructed().getFirst()).close();
+        }
     }
 }

@@ -7,7 +7,7 @@
 [![Build](https://github.com/slyphmp4/CloverRep/actions/workflows/build.yml/badge.svg?branch=master)](https://github.com/slyphmp4/CloverRep/actions/workflows/build.yml)
 [![Release](https://img.shields.io/github/v/release/slyphmp4/CloverRep?style=flat-square)](https://github.com/slyphmp4/CloverRep/releases)
 [![Java](https://img.shields.io/badge/Java-25-555?style=flat-square)](https://openjdk.org/)
-[![Paper](https://img.shields.io/badge/Paper-26.2%20%7C%2026.3-555?style=flat-square)](https://papermc.io/)
+[![Paper](https://img.shields.io/badge/Paper-26.2%20%7C%2026.3%20%7C%2026.4-555?style=flat-square)](https://papermc.io/)
 [![Author](https://img.shields.io/badge/author-slyph-555?style=flat-square)](https://github.com/slyphmp4)
 
 [Releases](https://github.com/slyphmp4/CloverRep/releases) · [Builds](https://github.com/slyphmp4/CloverRep/actions) · [Issues](https://github.com/slyphmp4/CloverRep/issues)
@@ -28,9 +28,9 @@ The score can then be used in chat, tab lists, scoreboards or other plugins thro
 
 - positive and negative player reputation;
 - persistent voter/target tracking;
-- permission-aware `/rep` tab completion;
+- `/rep` and tab completion respect permissions and player visibility;
 - local YAML or MySQL storage;
-- automatic fallback to local storage if MySQL cannot be initialized;
+- optional local fallback if MySQL cannot be initialized;
 - configurable positive, neutral and negative colors;
 - optional dark-nickname behavior below a reputation threshold;
 - optional below-name scoreboard display;
@@ -44,13 +44,13 @@ The score can then be used in chat, tab lists, scoreboards or other plugins thro
 
 | Component | Version / notes |
 | --- | --- |
-| Minecraft / Paper | **26.2 / 26.3**; minimum 26.2 API build 133, CI compiles against 26.3 API build 255 |
+| Minecraft / Paper | **26.2 / 26.3 / 26.4** · one JAR compiled against 26.2 build 135. The exact 26.4 test build is alpha. |
 | Java | **25** |
 | PlaceholderAPI | Optional, built against **2.12.3** |
 
-HikariCP, MySQL Connector/J, Protobuf and Caffeine are bundled and relocated inside the release JAR. They do not need to be installed separately. See the [dependency and architecture update](docs/MODERNIZATION.md) for exact versions and validation.
+HikariCP, MySQL Connector/J, Protobuf and Caffeine are bundled and relocated inside the release JAR. They do not need to be installed separately. See the [1.9.0 compatibility notes](docs/26.4.md) for versions and validation.
 
-**Fabric/Cardboard:** This is a Bukkit/Paper plugin, not a native Fabric mod. The 26.3 build includes a safe Bukkit sound fallback for incomplete Paper registry implementations. Automated Paper compatibility tests do not guarantee compatibility with every Cardboard fork; see [26.3 verification](docs/26.3.md) for on-server checks.
+**Fabric/Cardboard** requires a matching Bukkit bridge. Put CloverRep in `plugins/` and Fabric API and Cardboard in `mods/`. See the [server matrix](docs/26.4.md) for the exact builds.
 
 ---
 
@@ -58,11 +58,11 @@ HikariCP, MySQL Connector/J, Protobuf and Caffeine are bundled and relocated ins
 
 1. Download the latest CloverRep JAR from [Releases](https://github.com/slyphmp4/CloverRep/releases), or build it from source.
 2. Put the JAR into the server's `plugins/` directory.
-3. Start Paper 26.2 or 26.3 on Java 25.
+3. Start Paper 26.2, 26.3 or 26.4 on Java 25.
 4. Configure `plugins/CloverRep/config.yml` and `messages.yml` if needed.
 5. Restart the server or use `/cloverrep reload` for normal configuration changes.
 
-The default storage backend is local YAML, so no database setup is required for a single server.
+The default storage backend is local YAML. To upgrade an existing installation, stop the server, back up `plugins/CloverRep/` and your database, then replace the old plugin JAR. Keep the existing configuration and votes. Check the [MySQL startup policy](#mysql) before upgrading.
 
 ---
 
@@ -78,7 +78,7 @@ Players vote with:
 A normal vote follows these rules:
 
 - the command can only be used by a player;
-- the target must currently be online;
+- the target must be online and visible to the voter;
 - players cannot vote for themselves;
 - `+` adds one reputation point;
 - `-` removes one reputation point;
@@ -226,13 +226,16 @@ For shared or remote storage:
 ```yaml
 storage:
   type: "mysql"
+  fallback-to-local: false
 
 mysql:
   host: "localhost"
   port: 3306
   database: "minecraft"
-  user: "root"
-  password: "password"
+  user: "cloverrep"
+  password: "replace-me"
+  ssl-mode: "VERIFY_IDENTITY"
+  allow-public-key-retrieval: false
   tablePrefix: "clover_"
 ```
 
@@ -240,7 +243,9 @@ The connection pool is configurable through the `mysql.pool` section.
 
 Runtime storage operations run in one ordered background queue. Vote insertion and score changes commit together; a database error does not become a cached zero score. `mysql.connect-timeout-millis` and `mysql.socket-timeout-millis` default to 5000. `mysql.ssl-mode` defaults to `PREFERRED` and accepts Connector/J's standard TLS modes.
 
-If CloverRep cannot initialize MySQL during startup, it falls back to local YAML instead of leaving the reputation system unusable.
+**Starting with 1.9.0**, if MySQL initialization fails, CloverRep stops enabling by default. This keeps votes in a single history. Fix connectivity and restart. Set `storage.fallback-to-local: true` only if you deliberately want a separate local history during an outage. Those votes will need manual reconciliation. The local backend itself is unchanged.
+
+Existing explicit connection settings are respected. Public-key retrieval now defaults to off. For a remote server, use `VERIFY_IDENTITY` with a trusted certificate matching the MySQL host. Changes to MySQL settings or backend selection require a restart. Invalid YAML on reload keeps both previous configurations active.
 
 Backups flush pending data and use distinct filenames. MySQL backups read players and votes from one consistent transaction. Shutdown drains queued work before the final save and closes the connection pool. A malformed local YAML file stops initialization and preserves the original data.
 
@@ -277,9 +282,9 @@ On Windows:
 .\gradlew.bat clean build
 ```
 
-The shaded, self-contained JAR is written to `build/libs/`.
+Install `build/libs/CloverRep-1.9.0.jar`. The `-plain.jar` file lacks the bundled libraries.
 
-Gradle 9.8.1 is pinned with its distribution SHA-256. JUnit tests run as part of `build`. GitHub Actions compiles and tests against pinned Paper 26.2 and 26.3 APIs, verifies shaded dependencies, and boots a real Paper 26.3 server to test the `/cloverrep status` and `/cloverrep backup` commands. To also run the real MySQL tests, provide `CLOVERREP_TEST_MYSQL_URL`, `CLOVERREP_TEST_MYSQL_USER` and `CLOVERREP_TEST_MYSQL_PASSWORD` for an isolated test database; the test suite creates and removes its own randomly prefixed tables. CI runs these tests against MySQL 8.4 and both stable Paper API versions.
+Gradle 9.9.4 is pinned with its distribution SHA-256. GitHub Actions checks the three pinned Paper APIs with MySQL 8.4 and exercises the same distribution on disposable servers. To include MySQL integration tests locally, set `CLOVERREP_TEST_MYSQL_URL`, `CLOVERREP_TEST_MYSQL_USER` and `CLOVERREP_TEST_MYSQL_PASSWORD` for an isolated test database. The suite creates and drops randomly prefixed tables.
 
 ---
 

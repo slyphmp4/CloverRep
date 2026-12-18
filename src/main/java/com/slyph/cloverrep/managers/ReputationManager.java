@@ -7,6 +7,7 @@ import com.slyph.cloverrep.storage.MySQLReputationStorage;
 import com.slyph.cloverrep.storage.ReputationDataSource;
 import com.slyph.cloverrep.storage.StorageBackupResult;
 import com.slyph.cloverrep.storage.StorageCheckResult;
+import com.slyph.cloverrep.storage.StorageException;
 import com.slyph.cloverrep.storage.StorageTaskQueue;
 import com.slyph.cloverrep.storage.YamlReputationStorage;
 import com.slyph.cloverrep.utils.ColorUtil;
@@ -172,16 +173,21 @@ public final class ReputationManager {
         UUID targetId = target.getUniqueId();
         String voterName = voter.getName();
         String targetName = target.getName();
+        VoteKey key = new VoteKey(voterId, targetId);
+        if (!bypassVoteLimit && voteCache.getIfPresent(key) != null) {
+            return CompletableFuture.completedFuture(alreadyVoted(targetId));
+        }
         return observe(queue.submit(() -> {
+            // Another queued vote may have committed since the initial cache check.
+            if (!bypassVoteLimit && voteCache.getIfPresent(key) != null) return alreadyVoted(targetId);
             persistIdentity(voterId, voterName);
             persistIdentity(targetId, targetName);
-            VoteKey key = new VoteKey(voterId, targetId);
             Integer updated = bypassVoteLimit ? storage.adjustReputation(targetId, amount)
                     : storage.applyVote(voterId, targetId, amount);
             if (updated == null) {
                 if (!bypassVoteLimit && storage.hasVoted(voterId, targetId)) {
                     voteCache.put(key, true);
-                    return new VoteResult(VoteChangeStatus.ALREADY_VOTED, getCachedReputation(targetId));
+                    return alreadyVoted(targetId);
                 }
                 return new VoteResult(VoteChangeStatus.FAILED, getCachedReputation(targetId));
             }
@@ -190,6 +196,10 @@ public final class ReputationManager {
             dirty = true;
             return new VoteResult(VoteChangeStatus.APPLIED, updated);
         })).exceptionally(error -> new VoteResult(VoteChangeStatus.FAILED, getCachedReputation(targetId)));
+    }
+
+    private VoteResult alreadyVoted(UUID targetId) {
+        return new VoteResult(VoteChangeStatus.ALREADY_VOTED, getCachedReputation(targetId));
     }
 
     private int getCachedReputation(UUID playerId) {
@@ -298,6 +308,10 @@ public final class ReputationManager {
                 return mysql;
             }
             mysql.close();
+            if (!plugin.getConfigManager().allowLocalFallback()) {
+                throw new StorageException("MySQL initialization failed. Refusing to write votes to a separate local file.", null);
+            }
+            plugin.getLogger().warning("MySQL unavailable. Explicit local fallback enabled. Votes will not sync to MySQL.");
         }
         plugin.getLogger().info("Using local YAML storage.");
         return new YamlReputationStorage(plugin);

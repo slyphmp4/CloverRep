@@ -151,6 +151,7 @@ public final class ReputationPlaceholder extends PlaceholderExpansion {
 
         if (startsWithIgnoreCase(params, PREFIX_NICK_PLAYER)) {
             String name = params.substring(PREFIX_NICK_PLAYER.length());
+            if (!name.matches("[A-Za-z0-9_]{1,16}")) return "";
             int reputation = resolveReputationByName(name);
             return resolveNickColorCode(reputation) + name;
         }
@@ -206,7 +207,7 @@ public final class ReputationPlaceholder extends PlaceholderExpansion {
     }
 
     private UUID parseUuid(String uuidText) {
-        if (uuidText == null || uuidText.isBlank()) {
+        if (uuidText == null || uuidText.length() != 36) {
             return null;
         }
         try {

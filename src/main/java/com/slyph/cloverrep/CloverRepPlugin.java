@@ -8,6 +8,7 @@ import com.slyph.cloverrep.config.ConfigManager;
 import com.slyph.cloverrep.listeners.PlayerJoinListener;
 import com.slyph.cloverrep.managers.ReputationManager;
 import com.slyph.cloverrep.placeholders.ReputationPlaceholder;
+import com.slyph.cloverrep.storage.StorageException;
 import org.bukkit.command.PluginCommand;
 import org.bukkit.Bukkit;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -26,8 +27,14 @@ public final class CloverRepPlugin extends JavaPlugin {
     public void onEnable() {
         shuttingDown = false;
         instance = this;
-        configManager = new ConfigManager(this);
-        reputationManager = new ReputationManager(this);
+        try {
+            configManager = new ConfigManager(this);
+            reputationManager = new ReputationManager(this);
+        } catch (IllegalArgumentException | StorageException exception) {
+            getLogger().severe("CloverRep startup stopped: " + exception.getMessage());
+            getServer().getPluginManager().disablePlugin(this);
+            return;
+        }
 
         PluginCommand repCommand = getCommand("rep");
         if (repCommand == null) {
@@ -108,7 +115,6 @@ public final class CloverRepPlugin extends JavaPlugin {
     }
 
     public boolean reloadPluginConfiguration() {
-        String previousStorageType = configManager.getStorageType();
         configManager.reload();
 
         if (reputationManager != null) {
@@ -117,8 +123,7 @@ public final class CloverRepPlugin extends JavaPlugin {
 
         restartAutoSaveTask();
 
-        String currentStorageType = configManager.getStorageType();
-        return !previousStorageType.equalsIgnoreCase(currentStorageType);
+        return !reputationManager.getStorageBackendName().equalsIgnoreCase(configManager.getStorageType());
     }
 
     private void restartAutoSaveTask() {

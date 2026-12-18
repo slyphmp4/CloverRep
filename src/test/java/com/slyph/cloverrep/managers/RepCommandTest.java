@@ -2,7 +2,9 @@ package com.slyph.cloverrep.managers;
 
 import com.slyph.cloverrep.CloverRepPlugin;
 import com.slyph.cloverrep.commands.RepCommand;
+import com.slyph.cloverrep.commands.RepTabCompleter;
 import com.slyph.cloverrep.config.ConfigManager;
+import com.slyph.cloverrep.utils.ColorUtil;
 import com.slyph.cloverrep.storage.ReputationDataSource;
 import org.bukkit.Bukkit;
 import org.bukkit.command.Command;
@@ -12,6 +14,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 
+import java.util.List;
 import java.util.Queue;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -42,6 +45,8 @@ class RepCommandTest {
         when(config.getStorageErrorMessage()).thenReturn("storage unavailable");
         when(config.getSelfVoteErrorMessage()).thenReturn("self vote");
         when(config.getErrorSound()).thenReturn("");
+        when(config.getErrorMessage()).thenReturn("not found");
+        when(config.getNoPermissionMessage()).thenReturn("denied");
         doAnswer(invocation -> { mainThreadActions.add(invocation.getArgument(0)); return null; })
                 .when(plugin).runOnMainThread(any(Runnable.class));
         storage = mock(ReputationDataSource.class);
@@ -51,6 +56,8 @@ class RepCommandTest {
         command = new RepCommand(plugin);
         voter = player("Voter");
         target = player("Target");
+        when(voter.canSee(target)).thenReturn(true);
+        when(voter.canSee(voter)).thenReturn(true);
         when(voter.hasPermission("cloverrep.rep.plus")).thenReturn(true);
         bukkit = mockStatic(Bukkit.class);
         bukkit.when(() -> Bukkit.getPlayerExact("Target")).thenReturn(target);
@@ -113,5 +120,28 @@ class RepCommandTest {
         when(voter.isOnline()).thenReturn(false);
         drainAndReply();
         verify(voter, never()).sendMessage(any(net.kyori.adventure.text.Component.class));
+    }
+
+    @Test
+    void hiddenTargetsLookOfflineForBothLookupPathsAndCompletion() {
+        bukkit.when(Bukkit::getOnlinePlayers).thenReturn(List.of(voter, target));
+        var tabs = new RepTabCompleter();
+        String[] args = {"+", "tar"};
+        assertEquals(List.of("Target"), tabs.onTabComplete(voter, null, "rep", args));
+        when(voter.canSee(target)).thenReturn(false);
+        when(voter.hasPermission("cloverrep.rep.bypass")).thenReturn(true);
+        assertTrue(tabs.onTabComplete(voter, null, "rep", args).isEmpty());
+        execute("Target");
+        execute("tArGeT");
+        verify(voter, times(2)).sendMessage(ColorUtil.toComponent("not found"));
+        verifyNoInteractions(storage);
+    }
+
+    @Test
+    void bypassDoesNotGrantActionPermission() {
+        when(voter.hasPermission("cloverrep.rep.bypass")).thenReturn(true);
+        assertTrue(command.onCommand(voter, mock(Command.class), "rep", new String[]{"-", "Target"}));
+        verify(voter).sendMessage(ColorUtil.toComponent("denied"));
+        verifyNoInteractions(storage);
     }
 }
