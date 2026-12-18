@@ -1,113 +1,109 @@
-name: Publish CloverRep 1.8.1
+name: Publish CloverRep 1.9.0
 
-# The initial push of this workflow publishes v1.8.1 once.
-# The manual trigger can retry if the initial publishing attempt fails.
+# Publish once, after the complete Build workflow passes on this exact master commit.
 on:
   push:
     branches: [master]
-    paths:
-      - '.github/workflows/publish-release.yml'
+    paths: ['.github/workflows/publish-release.yml']
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: write
 
 concurrency:
-  group: cloverrep-publish-1.8.1
+  group: cloverrep-publish-1.9.0
   cancel-in-progress: false
 
 jobs:
   release:
-    name: Publish verified shaded JAR
+    if: github.ref == 'refs/heads/master'
+    name: Publish the tested 26.2–26.4 distribution
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      JAR: CloverRep-1.9.0.jar
+      # SHA-256 from the successful 13-job PR run 50360919139.
+      EXPECTED_SHA256: f9e6d9df4874d11990068464c9c6e7b936048273408d3805b889c34bdf9279c3
     steps:
-      - name: Checkout release sources
-        uses: actions/checkout@v4
-
-      - name: Set up Java 25
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '25'
-          cache: gradle
-
-      - name: Verify release version and existing release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Require successful Build for this exact commit
         shell: bash
         run: |
           set -euo pipefail
-          grep -Fx "version = '1.8.1'" build.gradle
-          if gh release view v1.8.1 --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            echo "Release v1.8.1 already exists; refusing to replace it."
-            exit 1
-          fi
-          if git ls-remote --tags origin refs/tags/v1.8.1 | grep -q .; then
-            echo "Tag v1.8.1 already exists but release does not; refusing to retag it."
-            exit 1
-          fi
+          endpoint="repos/$GH_REPO/actions/workflows/build.yml/runs?event=push&branch=master&head_sha=$GITHUB_SHA"
+          for attempt in {1..100}; do
+            run="$(gh api "$endpoint" | jq -c --arg sha "$GITHUB_SHA" \
+              '[.workflow_runs[] | select(.head_sha == $sha and .event == "push" and .head_branch == "master")] | first // {}')"
+            jq '{id, status, conclusion, html_url}' <<< "$run"
+            if [[ $(jq -r '.status' <<< "$run") == completed ]]; then
+              jq -e '.conclusion == "success"' <<< "$run"
+              echo "BUILD_ID=$(jq -er '.id' <<< "$run")" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            sleep 12
+          done
+          echo "Timed out waiting for Build" >&2
+          exit 1
 
-      - name: Test and build release for Paper 26.2 minimum
-        run: ./gradlew clean build --no-daemon -PpaperVersion=26.2.build.133-stable
-
-      - name: Verify package and dependencies
+      - name: Verify the tested JAR against the PR checksum
         shell: bash
         run: |
           set -euo pipefail
-          JAR="build/libs/CloverRep-1.8.1.jar"
-          test -s "$JAR"
-          unzip -p "$JAR" plugin.yml | grep -Fx "version: '1.8.1'"
+          gh run download "$BUILD_ID" --repo "$GH_REPO" --name CloverRep-1.9.0 --dir dist
+          cd dist
+          printf '%s  %s\n' "$EXPECTED_SHA256" "$JAR" | cmp - SHA256SUMS
+          sha256sum --strict --check SHA256SUMS
+          unzip -p "$JAR" plugin.yml | grep -Fx "name: CloverRep"
+          unzip -p "$JAR" plugin.yml | grep -Fx "version: '1.9.0'"
           unzip -p "$JAR" plugin.yml | grep -Fx "api-version: '26.2'"
-          ENTRIES="$(unzip -Z -1 "$JAR")"
-          grep -Fx 'com/slyph/cloverrep/libs/hikari/HikariDataSource.class' <<< "$ENTRIES"
-          grep -Fx 'com/slyph/cloverrep/libs/mysql/cj/jdbc/Driver.class' <<< "$ENTRIES"
-          sha256sum "$JAR" | tee SHA256SUMS
 
-      - name: Write release notes
+      - name: Publish v1.9.0 with JAR and checksum
         shell: bash
         run: |
-          cat > release-notes.md <<'EOF'
-          ## CloverRep 1.8.1 — Minecraft 26.3
+          set -euo pipefail
+          gh api "repos/$GH_REPO/git/matching-refs/tags/v1.9.0" | jq -e 'all(.[]; .ref != "refs/tags/v1.9.0")'
+          cat > notes.md <<'EOF'
+          ## CloverRep 1.9.0 for Minecraft 26.2, 26.3 and 26.4
 
-          Compatibility release for **Paper 26.2 and 26.3** (Java 25).
+          Install **CloverRep-1.9.0.jar** on Java 25. One JAR supports all three versions. PlaceholderAPI remains optional.
 
           ### Changes
-          - Safer error-sound handling when a Bukkit-compatible bridge does not fully implement Paper's sound registries.
-          - Legacy sound names and explicit namespaced sound keys remain supported.
-          - Builds and tests against Paper API 26.2 build 133 and Paper API 26.3 build 255.
-          - Added shaded dependency checks and a real Paper 26.3 startup smoke test (status, backup and clean shutdown).
-          - HikariCP, MySQL Connector/J, Protobuf and Caffeine are bundled into the JAR; PlaceholderAPI is optional.
 
-          ### Installation
-          Stop the server, back up plugins/CloverRep/, replace the existing CloverRep JAR with the attached **CloverRep-1.8.1.jar**, and start the server. Keep your existing configurations and reputation data.
+          - Voting and tab completion respect player visibility. Confirmed duplicate votes skip redundant database work.
+          - Malformed nickname placeholder arguments are rejected.
+          - A failed configuration reload keeps both previous settings files active. Invalid local data and incompatible storage formats are protected from automatic migration.
+          - Updated MySQL Connector/J, Protobuf Java, Caffeine, Gradle and Mockito. The plugin explicitly selects its bundled MySQL driver.
 
-          ### Validation
-          CI passed against both supported Paper APIs, and the new server smoke test passed on Paper 26.3. **Fabric/Cardboard 26.3 is not yet certified on a live Cardboard server.** See docs/26.3.md in the source repository for the recommended on-server checklist.
+          ### Upgrading from 1.8.1
 
-          [Changes from v1.8.0](https://github.com/slyphmp4/CloverRep/compare/v1.8.0...v1.8.1)
+          Stop the server, back up `plugins/CloverRep/` and any MySQL database, and replace the old JAR in `plugins/`. Keep the existing configuration and votes. After startup, check `/cr status` and run `/cr backup`.
+
+          **MySQL users** — CloverRep now disables itself by default if MySQL cannot initialize. This prevents a second vote history from forming in a local file. Set `storage.fallback-to-local: true` only if you intend to reconcile that history manually. Public-key retrieval now defaults to off. Explicit settings are preserved.
+
+          ### Compatibility
+
+          Tested on Paper and Fabric/Cardboard for 26.2, 26.3 and 26.4, and on Purpur 26.4. The 26.4 checks include two local players, restart persistence, MySQL on Paper and Cardboard, PlaceholderAPI and an in-place upgrade from 1.8.1 on Paper. Paper 26.4 build 71 is an alpha build. Cardboard 26.4.1 was tested with Minecraft 26.4.
+
+          [Compatibility notes](https://github.com/slyphmp4/CloverRep/blob/v1.9.0/docs/26.4.md) · [Changes since 1.8.1](https://github.com/slyphmp4/CloverRep/compare/v1.8.1...v1.9.0)
           EOF
+          printf '\n[Verified build and server tests](%s/%s/actions/runs/%s)\n' "$GITHUB_SERVER_URL" "$GH_REPO" "$BUILD_ID" >> notes.md
+          gh release create v1.9.0 "dist/$JAR" dist/SHA256SUMS \
+            --repo "$GH_REPO" --target "$GITHUB_SHA" --latest --notes-file notes.md \
+            --title "CloverRep 1.9.0 — Minecraft 26.2–26.4"
 
-      - name: Publish GitHub release with JAR and checksum
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Check public downloads and tag
         shell: bash
         run: |
           set -euo pipefail
-          gh release create v1.8.1 \
-            "build/libs/CloverRep-1.8.1.jar#CloverRep-1.8.1.jar" \
-            "SHA256SUMS#SHA256SUMS" \
-            --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" \
-            --title "CloverRep 1.8.1 — Minecraft 26.3 compatibility" \
-            --notes-file release-notes.md \
-            --latest
-
-      - name: Verify public release and assets
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          gh release view v1.8.1 --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,assets,url | tee release-result.json
-          jq -e '.tagName == "v1.8.1" and .isDraft == false and ([.assets[].name] | index("CloverRep-1.8.1.jar") != null) and ([.assets[].name] | index("SHA256SUMS") != null)' release-result.json
+          test "$(gh api "repos/$GH_REPO/commits/v1.9.0" --jq '.sha')" = "$GITHUB_SHA"
+          mkdir public
+          cd public
+          for asset in "$JAR" SHA256SUMS; do
+            curl -fsSL --retry 5 --retry-all-errors --max-time 90 \
+              "$GITHUB_SERVER_URL/$GH_REPO/releases/download/v1.9.0/$asset" -o "$asset"
+            cmp "../dist/$asset" "$asset"
+          done
+          sha256sum --strict --check SHA256SUMS
+          sha256sum "$JAR"
