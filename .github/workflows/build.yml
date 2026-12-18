@@ -90,6 +90,19 @@ jobs:
           if grep -Eq '^(org/bukkit|io/papermc|me/clip|org/slf4j|net/kyori)/' <<< "$ENTRIES"; then exit 1; fi
           sha256sum "$JAR" | tee SHA256SUMS
 
+      - name: Check bundled Maven dependencies against OSV
+        if: matrix.paper-api == '26.2.build.135-stable'
+        run: |
+          set -euo pipefail
+          modules=build/reports/runtime-modules.txt
+          cat "$modules"
+          jq -Rn '{queries: [inputs | split(":") | {package: {ecosystem: "Maven", name: (.[0] + ":" + .[1])}, version: .[2]}]}' < "$modules" > "$RUNNER_TEMP/query.json"
+          curl -fsS --retry 3 --max-time 30 -H 'Content-Type: application/json' \
+            -d @"$RUNNER_TEMP/query.json" https://api.osv.dev/v1/querybatch -o "$RUNNER_TEMP/osv.json"
+          jq . "$RUNNER_TEMP/osv.json"
+          jq -e --argjson count "$(wc -l < "$modules")" \
+            '($count >= 4) and (.results | length == $count) and all(.results[]; (.vulns | length == 0) and (.next_page_token == null))' "$RUNNER_TEMP/osv.json"
+
       - name: Upload the single 26.2-compatible distribution
         if: matrix.paper-api == '26.2.build.135-stable'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -124,6 +137,8 @@ jobs:
           - {platform: cardboard, mc: '26.2', backend: local}
           - {platform: cardboard, mc: '26.3', backend: local}
           - {platform: cardboard, mc: '26.4', backend: local}
+          - {platform: cardboard, mc: '26.4', backend: mysql}
+          - {platform: paper, mc: '26.4', backend: local, upgrade: '1.8.1'}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -140,6 +155,11 @@ jobs:
         run: |
           (cd dist && sha256sum --strict --check SHA256SUMS)
           bash scripts/prepare-server.sh ${{ matrix.platform }} ${{ matrix.mc }} ${{ matrix.backend }}
+      - name: Prepare the previous release for an in-place upgrade
+        if: matrix.upgrade == '1.8.1'
+        run: |
+          curl -fsSL --retry 4 https://github.com/slyphmp4/CloverRep/releases/download/v1.8.1/CloverRep-1.8.1.jar -o smoke/CloverRep-1.8.1.jar
+          echo '5979060baa654050f208a198b7b6f94cd4a8421a5ee3146de8f398acaefc0613  smoke/CloverRep-1.8.1.jar' | sha256sum --strict --check
       - name: Start isolated MySQL 8.4
         if: matrix.backend == 'mysql'
         run: |
@@ -163,6 +183,6 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: smoke-${{ matrix.platform }}-${{ matrix.mc }}-${{ matrix.backend }}
+          name: smoke-${{ matrix.platform }}-${{ matrix.mc }}-${{ matrix.backend }}-${{ matrix.upgrade || 'current' }}
           path: smoke/*.log
           if-no-files-found: ignore

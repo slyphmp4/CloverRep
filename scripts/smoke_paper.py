@@ -8,13 +8,13 @@ from pathlib import Path
 from vote_clients import exercise
 
 FAILURE = re.compile(
-    r"CR_FAILURE=|Error occurred while (?:enabling|disabling|loading) CloverRep|"
+    r"CR_FAILURE=|CloverRep startup stopped|Error occurred while (?:enabling|disabling|loading) CloverRep|"
     r"Could not load.*CloverRep|(?:NoClassDefFound|NoSuchMethod|AbstractMethod|Linkage)Error|"
     r"Could not pass event .* to CloverRep|CloverRep.*(?:generated an exception|Storage operation failed)|"
     r"Exception executing command .*cloverrep|Unhandled exception executing command .*CloverRep", re.I)
 
 
-async def boot(root, version, backend, restart=False):
+async def boot(root, version, backend, restart=False, plugin_version="1.9.0"):
     before = set((root / "plugins/CloverRep/backups").glob("*.yml"))
     server = await asyncio.create_subprocess_exec(
         "java", "-Xms512M", "-Xmx2G", "-jar", "server.jar", "nogui", cwd=root,
@@ -56,7 +56,7 @@ async def boot(root, version, backend, restart=False):
 
     reader = asyncio.create_task(read_console())
     try:
-        await expect("Enabling CloverRep v1.9.0", 260)
+        await expect(f"Enabling CloverRep v{plugin_version}", 260)
         await expect("Done (", 100)
         await command("cloverrep status", f"CR_BACKEND={backend},true")
         await command("cloverrep reload", "CR_RELOAD_OK")
@@ -74,7 +74,7 @@ async def boot(root, version, backend, restart=False):
         await server.stdin.drain()
         await asyncio.wait_for(reader, 60)
         assert await asyncio.wait_for(server.wait(), 10) == 0
-        assert any("Disabling CloverRep v1.9.0" in line for line in seen)
+        assert any(f"Disabling CloverRep v{plugin_version}" in line for line in seen)
         assert not [line for line in seen if FAILURE.search(line)]
         print("PASS", version, backend, "restart" if restart else "first boot")
     finally:
@@ -86,9 +86,27 @@ async def boot(root, version, backend, restart=False):
 
 async def main():
     root, version, backend = sys.argv[1:]
-    await boot(Path(root), version, backend)
+    root = Path(root)
+    previous = root / "CloverRep-1.8.1.jar"
+    settings = [root / "plugins/CloverRep" / name for name in ("config.yml", "messages.yml")]
+    originals = [file.read_bytes() for file in settings]
+    if previous.is_file():
+        # Leave the world and data directory in place. Swap only the verified JARs.
+        new = root / "plugins/CloverRep-1.9.0.jar"
+        old = root / "plugins" / previous.name
+        staged = root / new.name
+        new.rename(staged)
+        previous.rename(old)
+        await boot(root, version, backend, plugin_version="1.8.1")
+        old.rename(previous)
+        staged.rename(new)
+    else:
+        await boot(root, version, backend)
     if version == "26.4":
-        await boot(Path(root), version, backend, restart=True)
+        await boot(root, version, backend, restart=True)
+    assert originals == [file.read_bytes() for file in settings], "Changed user configuration"
+    if previous.is_file():
+        print("PASS 1.8.1 -> 1.9.0 preserved settings, scores and vote history")
 
 
 if __name__ == "__main__":

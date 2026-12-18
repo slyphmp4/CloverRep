@@ -1,3 +1,10 @@
+buildscript {
+    dependencies {
+        // Shadow 9.6.1 requests Commons Codec 1.22.0 on the build classpath.
+        constraints { classpath 'commons-codec:commons-codec:1.23.0' }
+    }
+}
+
 plugins {
     id 'java'
     id 'com.gradleup.shadow' version '9.6.1'
@@ -96,6 +103,19 @@ tasks.withType(AbstractArchiveTask).configureEach {
     reproducibleFileOrder = true
 }
 
+// Report resolved runtime modules, including transitives, before relocation.
+def runtimeModules = configurations.runtimeClasspath.incoming.artifacts.resolvedArtifacts.map { artifacts ->
+    artifacts.collect { it.id.componentIdentifier.displayName }.unique().sort()
+}
+tasks.register('runtimeModulesReport') {
+    def report = layout.buildDirectory.file('reports/runtime-modules.txt')
+    inputs.property('modules', runtimeModules)
+    outputs.file(report)
+    doLast {
+        report.get().asFile.setText(runtimeModules.get().join('\n') + '\n', 'UTF-8')
+    }
+}
+
 tasks.build {
-    dependsOn tasks.shadowJar
+    dependsOn tasks.shadowJar, tasks.runtimeModulesReport
 }

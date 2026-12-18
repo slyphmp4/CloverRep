@@ -268,7 +268,7 @@ public final class ConfigManager {
     }
 
     public boolean isBelowNameEnabled() {
-        return settings.config().getBoolean("display.below-name.enabled", true);
+        return settings.config().getBoolean("display.below-name.enabled", false);
     }
 
     public boolean isBelowNameForceSlot() {

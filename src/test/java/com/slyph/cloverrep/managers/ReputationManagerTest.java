@@ -1,8 +1,12 @@
 package com.slyph.cloverrep.managers;
 
 import com.slyph.cloverrep.CloverRepPlugin;
+import com.slyph.cloverrep.config.ConfigManager;
+import com.slyph.cloverrep.storage.MySQLReputationStorage;
+import com.slyph.cloverrep.storage.YamlReputationStorage;
 import com.slyph.cloverrep.storage.ReputationDataSource;
 import com.slyph.cloverrep.storage.StorageException;
+import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -134,5 +138,27 @@ class ReputationManagerTest {
         verify(storage, times(2)).applyVote(id, targetId, 1);
         verify(storage, never()).applyVote(id, targetId, -1);
         verify(storage).adjustReputation(targetId, -1);
+    }
+
+    @Test
+    void failedMysqlStartupRequiresExplicitConsentBeforeUsingAnotherHistory() {
+        var plugin = mock(CloverRepPlugin.class);
+        var config = mock(ConfigManager.class);
+        when(plugin.getConfigManager()).thenReturn(config);
+        when(plugin.getLogger()).thenReturn(Logger.getAnonymousLogger());
+        when(config.getStorageType()).thenReturn("mysql");
+        try (var bukkit = mockStatic(Bukkit.class);
+             var sql = mockConstruction(MySQLReputationStorage.class);
+             var local = mockConstruction(YamlReputationStorage.class)) {
+            assertThrows(StorageException.class, () -> new ReputationManager(plugin));
+            verify(sql.constructed().getFirst()).close();
+            assertTrue(local.constructed().isEmpty());
+
+            when(config.allowLocalFallback()).thenReturn(true);
+            var fallback = new ReputationManager(plugin);
+            fallback.shutdown();
+            assertEquals(1, local.constructed().size());
+            verify(local.constructed().getFirst()).close();
+        }
     }
 }

@@ -68,6 +68,9 @@ cat > smoke/plugins/CloverRep/config.yml <<EOF
 storage:
   type: "$backend"
   auto-save-ticks: 1200
+display:
+  below-name:
+    enabled: true
 mysql:
   host: "127.0.0.1"
   port: 13306
